@@ -1,0 +1,34 @@
+name: Verify and build
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: wikipulse
+          POSTGRES_PASSWORD: testonly
+          POSTGRES_DB: wikipulse
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U wikipulse" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://wikipulse:testonly@localhost:5432/wikipulse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.19.0
+      - run: helm lint charts/wikipulse
+      - run: helm template wikipulse charts/wikipulse --namespace kafka > /tmp/wikipulse.yaml
+      - run: docker build -t wikipulse:ci .

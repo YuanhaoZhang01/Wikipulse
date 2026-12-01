@@ -1,0 +1,20 @@
+image:
+  repository: wikipulse
+  tag: local
+  pullPolicy: IfNotPresent
+database:
+  image: postgres:17
+  password: ""
+  storage: 5Gi
+recordings:
+  storage: 2Gi
+consumer:
+  group: wikipulse-consumers
+  delaySeconds: "0.05"
+  replicas: 1
+autoscaling:
+  enabled: true
+  maxReplicas: 3
+  lagThreshold: "100"
+producer:
+  enabled: true

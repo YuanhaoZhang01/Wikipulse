@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WikiPulse — Live Wikipedia activity</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,"Segoe UI",sans-serif;background:#101513;color:#ecf3ee}
+*{box-sizing:border-box}body{margin:0}main{max-width:1250px;margin:auto;padding:40px 32px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:24px;border-bottom:1px solid #35433b;padding-bottom:24px}
+h1{font-size:2.6rem;letter-spacing:-.07em;margin:0}h1 span{color:#a6ebbd}h2{font-size:1.15rem;font-weight:500;margin:0 0 20px}
+p{color:#acbdb1;margin:10px 0}#status{font-size:.9rem;color:#a6ebbd}#error{color:#ffb4aa;white-space:pre-wrap}
+.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:24px;padding:32px 0;border-bottom:1px solid #35433b}
+.label{color:#acbdb1;font-size:.9rem}.value{font-size:2.3rem;font-variant-numeric:tabular-nums;margin-top:8px}
+.columns{display:grid;grid-template-columns:1.4fr 1fr;gap:48px;padding:32px 0}section{min-width:0}
+table{width:100%;border-collapse:collapse;font-size:.95rem}th{text-align:left;font-size:.8rem;font-weight:500;color:#acbdb1}
+td,th{padding:12px 8px;border-bottom:1px solid #26342c;overflow-wrap:anywhere}
+td:first-child,th:first-child{padding-left:0}.num{text-align:right;font-variant-numeric:tabular-nums}
+.muted{color:#acbdb1}.flag{color:#ffcf8c}.feed{border-top:1px solid #35433b;padding-top:28px}
+code{font-size:.8rem;color:#acbdb1}a{color:#a6ebbd;text-decoration:none}a:hover{text-decoration:underline}
+.scroll{overflow-x:auto}#edits td{max-width:460px}footer{color:#acbdb1;font-size:.85rem;margin-top:32px}
+@media(max-width:750px){main{padding:24px 18px}.metrics{grid-template-columns:repeat(2,1fr)}.columns{grid-template-columns:1fr;gap:32px}header{display:block}.value{font-size:1.8rem}}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>Wiki<span>Pulse</span></h1><p>Wikipedia edits, as they happen</p></div><div id="status" role="status">Connecting…</div></header>
+<div id="error" role="alert"></div>
+<div class="metrics">
+<div><div class="label">Stored events · all time</div><div class="value" id="total">—</div></div>
+<div><div class="label">Edits · last 5 minutes</div><div class="value" id="recent">—</div></div>
+<div><div class="label">Bot share · last 5 minutes</div><div class="value" id="bots">—</div></div>
+<div><div class="label">Kafka backlog · events</div><div class="value" id="lag">—</div></div>
+<div><div class="label">Workers seen · last 30 seconds</div><div class="value" id="workers">—</div></div>
+</div>
+<div class="columns">
+<section><h2>Trending pages <span class="muted">/ 5 minutes</span></h2><table><thead><tr><th>Page</th><th>Wiki</th><th class="num">Edits</th></tr></thead><tbody id="trends"></tbody></table></section>
+<section><h2>Activity by Wikipedia site</h2><table><thead><tr><th>Wiki</th><th class="num">Edits / 5 minutes</th></tr></thead><tbody id="languages"></tbody></table></section>
+</div>
+<section class="feed"><h2>Edits to review <span class="muted">/ 5 minutes</span></h2><p>Isolation Forest learns from recent edit sizes. Large-deletion rules apply during warmup. Flags indicate unusual activity and require human review.</p><table><thead><tr><th>Page</th><th>Change</th><th>Reason</th><th>Detector</th></tr></thead><tbody id="suspicious"></tbody></table></section>
+<section class="feed" style="margin-top:32px"><h2>Latest processed edits</h2><div class="scroll"><table><thead><tr><th>Page</th><th>Wiki</th><th>Editor</th><th>Change</th><th>Event ID</th></tr></thead><tbody id="edits"></tbody></table></div></section>
+<footer>Replay events have fresh IDs and timestamps and are marked “Replay”. Worker count reflects recent database writes. Observe actual replica counts with kubectl.</footer>
+</main>
+<script>
+const byId=id=>document.getElementById(id);
+const number=value=>Number(value).toLocaleString();
+function cell(value,className=""){const td=document.createElement("td");td.textContent=value;td.className=className;return td}
+function render(id,rows,builder,colspan){const body=byId(id);body.replaceChildren();for(const row of rows){const tr=document.createElement("tr");for(const td of builder(row))tr.append(td);body.append(tr)}if(!rows.length){const tr=document.createElement("tr"),td=cell("Waiting for events…","muted");td.colSpan=colspan;tr.append(td);body.append(tr)}}
+async function refresh(){
+try{
+const response=await fetch("/api/stats");if(!response.ok)throw new Error("Database is not ready. Waiting for the first consumer startup.");
+const data=await response.json(),t=data.totals;
+byId("total").textContent=number(t.total);byId("recent").textContent=number(t.recent);
+byId("bots").textContent=t.recent?(100*t.bots/t.recent).toFixed(1)+"%":"—";byId("workers").textContent=number(t.recent_workers);
+render("trends",data.trends,r=>[cell(r.title),cell(r.wiki,"muted"),cell(number(r.edits),"num")],3);
+render("languages",data.languages,r=>[cell(r.wiki),cell(number(r.edits),"num")],2);
+render("suspicious",data.suspicious,r=>[cell(r.title),cell(r.bytes_changed??"—","flag"),cell(r.reason),cell(r.detection_method,"muted")],4);
+render("edits",data.latest,r=>[cell(r.title+(r.replay_run?" · Replay":"")),cell(r.wiki,"muted"),cell(r.is_bot?"Bot":"Human"),cell(r.bytes_changed??"—"),cell(r.event_id,"muted")],5);
+byId("status").textContent="Updated "+new Date().toLocaleTimeString();byId("error").textContent="";
+}catch(error){byId("status").textContent="Reconnecting…";byId("error").textContent=error.message}
+setTimeout(refresh,3000)}
+async function refreshLag(){try{const r=await fetch("/api/lag"),d=await r.json();byId("lag").textContent=d.available?number(d.total):"Unavailable"}catch{byId("lag").textContent="Unavailable"}setTimeout(refreshLag,5000)}
+refresh();refreshLag();
+</script>
+</body>
+</html>

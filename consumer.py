@@ -1,91 +1,81 @@
-"""Read Wikipedia edit events from the Kafka topic and print them.
-
-Usage:
-    export KAFKA_BOOTSTRAP_SERVERS=<host:port>
-    python consumer.py
-
-Optional environment variables:
-    KAFKA_TOPIC     topic to read (default: wiki-edits)
-    KAFKA_GROUP_ID  consumer group (default: wikipulse-consumers)
-"""
-
 import json
 import os
 import signal
 import sys
+import time
 
 from confluent_kafka import Consumer, KafkaError
 
-REQUIRED_FIELDS = ("event_id", "wiki", "title", "timestamp", "is_bot")
+from events import validate_event
 
 
 def parse_event(raw):
-    """Turn one Kafka message value into a dict, or return None if it is not a valid edit event."""
     try:
-        event = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
+        return validate_event(json.loads(raw))
+    except (ValueError, TypeError, UnicodeDecodeError):
         return None
-    if not isinstance(event, dict):
-        return None
-    if any(field not in event for field in REQUIRED_FIELDS):
-        return None
-    return event
 
 
 def build_consumer():
     bootstrap = os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
     if not bootstrap:
-        print("Set KAFKA_BOOTSTRAP_SERVERS to the Kafka address, e.g. 127.0.0.1:9094", file=sys.stderr)
+        print("Set KAFKA_BOOTSTRAP_SERVERS to the Kafka address.", file=sys.stderr)
         sys.exit(2)
     return Consumer({
         "bootstrap.servers": bootstrap,
-        # Consumers in the same group split the topic's partitions; KEDA scales this group.
         "group.id": os.environ.get("KAFKA_GROUP_ID", "wikipulse-consumers"),
-        # With no committed offset yet, start from the oldest message so nothing is skipped.
         "auto.offset.reset": "earliest",
+        "enable.auto.commit": False,
+        "enable.auto.offset.store": False,
     })
 
 
-def main():
-    topic = os.environ.get("KAFKA_TOPIC", "wiki-edits")
-    consumer = build_consumer()
-    consumer.subscribe([topic])
+def process_message(consumer, message, store=None):
+    event = parse_event(message.value())
+    if event is None:
+        print(f"Skipped invalid message: partition={message.partition()} offset={message.offset()}", file=sys.stderr, flush=True)
+    else:
+        if store is not None:
+            store.save(event)
+        print(f"{event['event_id']}  {event['title']}  (partition {message.partition()}, offset {message.offset()})", flush=True)
+    consumer.commit(message=message, asynchronous=False)
+    return event is not None
 
+
+def main():
+    connection = None
+    store = None
+    if os.environ.get("DATABASE_URL"):
+        from storage import EventStore, connect
+        connection = connect()
+        store = EventStore(connection)
+    consumer = build_consumer()
+    consumer.subscribe([os.environ.get("KAFKA_TOPIC", "wiki-edits")])
+    delay = float(os.environ.get("WORKER_DELAY_SECONDS", "0"))
     running = True
 
-    def stop(*_):
+    def stop(*args):
         nonlocal running
         running = False
 
     signal.signal(signal.SIGINT, stop)
-    signal.signal(signal.SIGTERM, stop)  # Kubernetes sends SIGTERM when a pod is deleted
-
-    print(f"Listening on topic '{topic}'. Press Ctrl+C to stop.", flush=True)
-    received = skipped = 0
+    signal.signal(signal.SIGTERM, stop)
+    print("Consumer started", flush=True)
     try:
         while running:
-            msg = consumer.poll(1.0)
-            if msg is None:
+            message = consumer.poll(1)
+            if message is None:
                 continue
-            if msg.error():
-                if msg.error().code() != KafkaError._PARTITION_EOF:
-                    print(f"Kafka error: {msg.error()}", file=sys.stderr, flush=True)
+            if message.error():
+                if message.error().code() != KafkaError._PARTITION_EOF:
+                    raise RuntimeError(str(message.error()))
                 continue
-
-            event = parse_event(msg.value())
-            if event is None:
-                skipped += 1
-                print(f"Skipped invalid message at partition {msg.partition()}, offset {msg.offset()}",
-                      file=sys.stderr, flush=True)
-                continue
-
-            received += 1
-            print(f"{event['event_id']}  {event['title']}  "
-                  f"(partition {msg.partition()}, offset {msg.offset()})", flush=True)
+            process_message(consumer, message, store)
+            time.sleep(delay)
     finally:
-        # close() commits the latest offsets, so a restarted consumer continues where this one stopped.
         consumer.close()
-        print(f"Stopped. Received {received} events, skipped {skipped}.", flush=True)
+        if connection:
+            connection.close()
 
 
 if __name__ == "__main__":

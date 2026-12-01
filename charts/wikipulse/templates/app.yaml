@@ -1,0 +1,268 @@
+{{- $secret := lookup "v1" "Secret" .Release.Namespace "wikipulse-db" -}}
+{{- $password := .Values.database.password -}}
+{{- if not $password -}}
+{{- if $secret -}}
+{{- $password = index $secret.data "POSTGRES_PASSWORD" | b64dec -}}
+{{- else -}}
+{{- $password = randAlphaNum 24 -}}
+{{- end -}}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: wikipulse-db
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: {{ $password | quote }}
+  DATABASE_URL: {{ printf "postgresql://wikipulse:%s@postgres:5432/wikipulse" ($password | urlquery) | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wikipulse-config
+data:
+  KAFKA_BOOTSTRAP_SERVERS: {{ printf "wikipulse-kafka-kafka-bootstrap.%s.svc.cluster.local:9092" .Release.Namespace | quote }}
+  KAFKA_TOPIC: wiki-edits
+  KAFKA_GROUP_ID: {{ .Values.consumer.group | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: {{ .Values.database.image | quote }}
+          env:
+            - name: POSTGRES_DB
+              value: wikipulse
+            - name: POSTGRES_USER
+              value: wikipulse
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          envFrom:
+            - secretRef:
+                name: wikipulse-db
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, wikipulse, -d, wikipulse]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: [pg_isready, -U, wikipulse, -d, wikipulse]
+            initialDelaySeconds: 30
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: database
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: database
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ .Values.database.storage }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: wikipulse-recordings
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ .Values.recordings.storage }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: consumer
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.consumer.replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: consumer
+  template:
+    metadata:
+      labels:
+        app: consumer
+    spec:
+      terminationGracePeriodSeconds: 30
+      initContainers:
+        - name: database-ready
+          image: {{ .Values.database.image | quote }}
+          command: [sh, -c, "until pg_isready -h postgres -U wikipulse -d wikipulse; do sleep 2; done"]
+      containers:
+        - name: consumer
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [python, consumer.py]
+          envFrom:
+            - configMapRef:
+                name: wikipulse-config
+            - secretRef:
+                name: wikipulse-db
+          env:
+            - name: WORKER_DELAY_SECONDS
+              value: {{ .Values.consumer.delaySeconds | quote }}
+            - name: OMP_NUM_THREADS
+              value: "1"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 200Mi
+            limits:
+              memory: 768Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dashboard
+  template:
+    metadata:
+      labels:
+        app: dashboard
+    spec:
+      containers:
+        - name: dashboard
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [python, -m, uvicorn, "dashboard:app", --host, "0.0.0.0", --port, "8000"]
+          envFrom:
+            - configMapRef:
+                name: wikipulse-config
+            - secretRef:
+                name: wikipulse-db
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 8000
+            initialDelaySeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 200Mi
+            limits:
+              memory: 768Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dashboard
+spec:
+  selector:
+    app: dashboard
+  ports:
+    - port: 8000
+      targetPort: 8000
+{{- if .Values.producer.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: producer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: producer
+  template:
+    metadata:
+      labels:
+        app: producer
+    spec:
+      containers:
+        - name: producer
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [python, producer.py, --limit, "0", --record, /data/edits.jsonl]
+          envFrom:
+            - configMapRef:
+                name: wikipulse-config
+          volumeMounts:
+            - name: recordings
+              mountPath: /data
+          resources:
+            requests:
+              cpu: 50m
+              memory: 100Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: wikipulse-recordings
+{{- end }}
+{{- if .Values.autoscaling.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: consumer
+spec:
+  scaleTargetRef:
+    name: consumer
+  pollingInterval: 5
+  cooldownPeriod: 30
+  minReplicaCount: 1
+  maxReplicaCount: {{ .Values.autoscaling.maxReplicas }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 30
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: {{ printf "wikipulse-kafka-kafka-bootstrap.%s.svc.cluster.local:9092" .Release.Namespace | quote }}
+        consumerGroup: {{ .Values.consumer.group | quote }}
+        topic: wiki-edits
+        lagThreshold: {{ .Values.autoscaling.lagThreshold | quote }}
+        offsetResetPolicy: earliest
+{{- end }}

@@ -1,6 +1,128 @@
 # Wikipulse
 Real-time analytics for Wikipedia edits using Kafka and Kubernetes.
 
+## Full local demo on Windows
+
+The full demo runs in a dedicated minikube profile named `wikipulse`.
+Install Docker Desktop with the WSL 2 backend, complete any requested Windows restart, then start Docker Desktop and wait until its engine is running.
+Allow Docker at least 8 GB of memory and four CPUs.
+
+From PowerShell in this repository:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/install-tools.ps1
+powershell -ExecutionPolicy Bypass -File scripts/start-demo.ps1
+```
+
+The tools are already downloaded on the development computer, so the first command can be skipped there.
+The startup script installs Strimzi 0.49.1 with Kafka 4.1.1, KEDA 2.18.1, PostgreSQL and the WikiPulse app.
+It builds the application image inside minikube and waits for the application to start.
+Its final command keeps the dashboard available at http://127.0.0.1:8000.
+Leave that terminal open. Use a second terminal for demo commands.
+
+The Helm chart generates a database password on first install and reuses it on upgrades.
+The PostgreSQL PVC stores events and a separate PVC stores real edit recordings.
+The deployment uses plaintext Kafka inside the local cluster.
+
+### Live data
+
+Open the dashboard and wait for the first edits.
+It shows five-minute page trends, bot share, activity by wiki, suspicious edits, stored event count and Kafka lag.
+The worker count is the number of worker hostnames that wrote records in the last 30 seconds.
+Use the Kubernetes replica count to demonstrate actual scaling.
+Each consumer commits its Kafka offset only after the database insert succeeds.
+The event-ID primary key makes repeated delivery safe for database counts.
+Legacy five-field events are accepted, with edit-size detection marked unavailable.
+
+The producer records acknowledged real events to `/data/edits.jsonl`.
+Let it collect several minutes of data before replay:
+
+```powershell
+./scripts/demo.ps1 recording
+./scripts/demo.ps1 status
+```
+
+### Stop and recover consumers
+
+```powershell
+./scripts/demo.ps1 pause
+```
+
+This tells KEDA to pause scaling and set the consumer deployment to zero.
+The producer continues running. Observe the dashboard backlog increasing.
+
+```powershell
+./scripts/demo.ps1 resume
+```
+
+Observe the backlog draining. To demonstrate an abrupt worker crash after recovery:
+
+```powershell
+./scripts/demo.ps1 crash
+```
+
+This force-deletes only consumer pods in the dedicated demo context.
+Kubernetes replaces them. Use a bounded replay run and the verification command below to check event completeness.
+
+### Replay and verify
+
+```powershell
+./scripts/demo.ps1 replay
+```
+
+The Job takes a snapshot of the real recording and replays it three times at 20x the recorded timestamp speed.
+Fresh event IDs and timestamps keep replay separate from the original events and visible in current windows.
+The original event ID and timestamp remain in the replay payload.
+Record the run ID and confirmed event count printed by the replay Job.
+
+In another terminal:
+
+```powershell
+./.tools/kubectl.exe get deployments,hpa -n kafka -w
+```
+
+KEDA scales the consumer group between one and three replicas based on Kafka lag.
+The demo intentionally adds 50 ms of processing delay per event to make backlog and scaling visible.
+Actual scaling depends on the recorded load. Increase the recording duration if the backlog remains small.
+After lag reaches zero, verify the exact replay count:
+
+```powershell
+./scripts/demo.ps1 verify -RunId REPLACE_WITH_RUN_ID -Expected REPLACE_WITH_CONFIRMED_COUNT
+```
+
+A zero exit code requires an exact match between acknowledged replay events and unique database records.
+For a controlled recovery test, pause consumers, run a replay, resume consumers, wait for lag zero and then verify that replay.
+
+### Detection
+
+Consumers flag large deletions during warmup.
+After at least 100 recent events with edit-size features are available, each consumer trains an Isolation Forest and refreshes it every 30 seconds.
+Features include old and new page sizes, absolute change, relative change and bot status.
+The dashboard identifies the detector used. An unusual edit is a review candidate.
+
+### Tests and deployment
+
+```powershell
+./.venv/Scripts/python.exe -m unittest discover -s tests
+./.tools/helm.exe lint charts/wikipulse
+```
+
+Set `TEST_DATABASE_URL` to a disposable PostgreSQL test database to run database integration tests.
+Those tests create and remove their own schemas. The CI workflow provides a PostgreSQL service.
+The Helm chart is in `charts/wikipulse`. Kafka manifests are in `k8s/kafka`.
+GitHub Actions runs tests, validates the Helm chart and builds the application image.
+
+For a classroom demo, start the cluster and collect data before presenting.
+Show live events, pause consumers, show growing lag, resume, replay a spike and verify the replay count.
+Perform a manual Wikipedia Sandbox edit only with your own logged-in account and confirm its exact title appears.
+Keep a screen recording of a successful full run as backup.
+
+### Current verification status
+
+Application unit tests and Helm rendering can run before Docker is ready.
+The local Windows setup requires a restart after WSL installation.
+Real Kafka-to-database ingestion, recovery, autoscaling and full browser verification must be completed after the restart.
+
 ## Run the producer on Windows
 
 Install Python 3.9 or newer, then run these commands in PowerShell from the repository folder:

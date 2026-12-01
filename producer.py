@@ -1,10 +1,14 @@
 import json
 import os
 import sys
+import argparse
+import time
+from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from confluent_kafka import KafkaException, Producer
+from events import normalize_event
 
 
 STREAM_URL = "https://stream.wikimedia.org/v2/stream/recentchange"
@@ -32,13 +36,10 @@ def wikipedia_edits(stream):
         if not event.get("server_name", "").endswith(".wikipedia.org"):
             continue
 
-        yield {
-            "event_id": event["meta"]["id"],
-            "wiki": event["wiki"],
-            "title": event["title"],
-            "timestamp": event["timestamp"],
-            "is_bot": event["bot"],
-        }
+        try:
+            yield normalize_event(event)
+        except (KeyError, TypeError, ValueError):
+            continue
 
 
 def send_edit(producer, topic, edit):
@@ -61,6 +62,12 @@ def send_edit(producer, topic, edit):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--limit", type=int, default=EDIT_LIMIT)
+    parser.add_argument("--record", type=Path)
+    args = parser.parse_args()
+    if args.limit < 0:
+        parser.error("--limit must be zero (continuous) or positive")
     bootstrap = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "").strip()
     if not bootstrap:
         print("Set KAFKA_BOOTSTRAP_SERVERS to the Kafka bootstrap address.", file=sys.stderr)
@@ -73,6 +80,9 @@ def main():
             "User-Agent": "WikiPulse/0.1 (CSE 4207 course project)",
         },
     )
+    producer = None
+    recording = None
+    count = 0
     try:
         producer = Producer({
             "bootstrap.servers": bootstrap,
@@ -81,17 +91,41 @@ def main():
             "acks": "all",
             "message.timeout.ms": 15000,
         })
-        with urlopen(request, timeout=20) as stream:
-            for count, edit in enumerate(wikipedia_edits(stream), start=1):
-                send_edit(producer, topic, edit)
-                print(json.dumps(edit, ensure_ascii=True), flush=True)
-                if count == EDIT_LIMIT:
-                    return 0
+        if args.record:
+            args.record.parent.mkdir(parents=True, exist_ok=True)
+            recording = args.record.open("a", encoding="utf-8")
+        while True:
+            try:
+                with urlopen(request, timeout=20) as stream:
+                    for edit in wikipedia_edits(stream):
+                        send_edit(producer, topic, edit)
+                        payload = json.dumps(edit, ensure_ascii=True)
+                        print(payload, flush=True)
+                        if recording:
+                            recording.write(payload + "\n")
+                            recording.flush()
+                        count += 1
+                        if args.limit and count >= args.limit:
+                            return 0
+            except (OSError, URLError) as error:
+                if args.limit:
+                    raise
+                print(f"Stream disconnected: {error}; reconnecting.", file=sys.stderr)
+            if args.limit:
+                break
+            time.sleep(2)
+    except KeyboardInterrupt:
+        return 0
     except (OSError, URLError, KafkaException, BufferError, RuntimeError, ValueError) as error:
         print(f"Producer failed: {error}", file=sys.stderr)
         return 1
+    finally:
+        if recording:
+            recording.close()
+        if producer:
+            producer.flush(timeout=20)
 
-    print("The stream ended before five edits arrived.", file=sys.stderr)
+    print(f"The stream ended before {args.limit} edits arrived.", file=sys.stderr)
     return 1
 
 

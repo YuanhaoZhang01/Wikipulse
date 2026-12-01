@@ -1,1 +1,5 @@
 confluent-kafka>=2.3
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+psycopg[binary]>=3.2,<4
+scikit-learn>=1.5,<2
