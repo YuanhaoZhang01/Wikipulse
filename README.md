@@ -28,6 +28,7 @@ The deployment uses plaintext Kafka inside the local cluster.
 
 Open the dashboard and wait for the first edits.
 It shows five-minute page trends, bot share, activity by wiki, suspicious edits, stored event count and Kafka lag.
+Use the page-title filter above the latest edits table to find a Sandbox edit without losing it in the live feed.
 The worker count is the number of worker hostnames that wrote records in the last 30 seconds.
 Use the Kubernetes replica count to demonstrate actual scaling.
 Each consumer commits its Kafka offset only after the database insert succeeds.
@@ -70,7 +71,8 @@ Kubernetes replaces them. Use a bounded replay run and the verification command 
 ./scripts/demo.ps1 replay
 ```
 
-The Job takes a snapshot of the real recording and replays it three times at 20x the recorded timestamp speed.
+The Job takes the latest 1,000 complete records from the real recording and replays them three times at 20x the recorded timestamp speed.
+Late source events do not add extra waiting when timestamps move backward.
 Fresh event IDs and timestamps keep replay separate from the original events and visible in current windows.
 The original event ID and timestamp remain in the replay payload.
 Record the run ID and confirmed event count printed by the replay Job.
@@ -119,9 +121,16 @@ Keep a screen recording of a successful full run as backup.
 
 ### Current verification status
 
-Application unit tests and Helm rendering can run before Docker is ready.
-The local Windows setup requires a restart after WSL installation.
-Real Kafka-to-database ingestion, recovery, autoscaling and full browser verification must be completed after the restart.
+Verified locally on December 1, 2026 using Docker Desktop, minikube and real Wikimedia edits:
+
+- All 16 tests pass, including PostgreSQL integration tests in an isolated test database.
+- Strimzi Kafka, PostgreSQL, continuous ingestion, consumers, dashboard and KEDA run in the local cluster.
+- A paused-consumer and forced-pod-termination test recovered all 2,082 acknowledged replay events.
+- A second replay recovered all 5,535 acknowledged events. KEDA scaled consumers to three replicas and back to one when backlog drained.
+- The dashboard was opened and visually inspected with real events.
+
+The Wikipedia Sandbox edit must be performed manually with a team member's account.
+A backup screen recording remains a presentation preparation step.
 
 ## Run the producer on Windows
 
@@ -161,7 +170,9 @@ python consumer.py
 ```
 
 Optional: `KAFKA_TOPIC` (default `wiki-edits`) and `KAFKA_GROUP_ID` (default `wikipulse-consumers`).
-Press Ctrl+C to stop. On shutdown the consumer commits its offsets, so a restarted consumer continues from where it stopped.
+Press Ctrl+C to stop. The consumer commits each message's offset after processing.
+When `DATABASE_URL` is configured, the database insert must succeed before the offset is committed.
+Without `DATABASE_URL`, the standalone consumer prints messages and commits their offsets.
 
 Each message must be a JSON object with these fields:
 

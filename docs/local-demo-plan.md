@@ -11,3 +11,14 @@ The approved goal is to run WikiPulse on this Windows computer with minikube, St
 7. Verify parsing, replay identity, deduplication, offset commit ordering, database aggregates, application endpoints and manifests. Run real end-to-end, recovery and scaling demonstrations once the container engine is available.
 
 New code contains no comments. Changes stay on feature/local-demo. No push or merge is part of this work.
+
+## Verified on December 1, 2026
+
+Docker and WSL are installed. The dedicated minikube cluster is running.
+All 16 tests pass with PostgreSQL integration enabled.
+Kafka-to-database ingestion and browser rendering were verified with live Wikimedia events.
+Recovery and exact unique counts were verified for replay runs 5ed0c69bae22 (2,082 events) and 77396ae37e8d (5,535 events).
+KEDA scaled consumers to three replicas and back to one.
+Replay now waits for its container to start, ignores an incomplete trailing recording line, handles out-of-order timestamps and limits classroom snapshots to the latest 1,000 events.
+The dashboard has a title filter for finding a manual Sandbox edit.
+Manual external editing and a backup presentation recording remain user-operated steps.

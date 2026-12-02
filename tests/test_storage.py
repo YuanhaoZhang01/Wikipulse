@@ -5,7 +5,7 @@ import uuid
 
 from psycopg import sql
 
-from storage import EventStore, connect, dashboard_data
+from storage import EventStore, connect, dashboard_data, latest_edits
 
 
 @unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "Set TEST_DATABASE_URL for PostgreSQL integration tests")
@@ -36,6 +36,12 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(data["totals"]["total"], 1)
         self.assertEqual(data["totals"]["recent"], 0)
         self.assertEqual(data["trends"], [])
+
+    def test_page_search_finds_sandbox_among_other_edits(self):
+        for index, title in enumerate(["Wikipedia:Sandbox", "Other page"]):
+            self.store.save(dict(event_id=str(index), wiki="enwiki", title=title, timestamp=int(time.time()), is_bot=False))
+        rows = latest_edits(self.connection, "sandbox")
+        self.assertEqual([row["title"] for row in rows], ["Wikipedia:Sandbox"])
 
 
 if __name__ == "__main__":

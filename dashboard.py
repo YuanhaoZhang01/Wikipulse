@@ -6,7 +6,7 @@ from confluent_kafka import Consumer, TopicPartition
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 
-from storage import connect, dashboard_data
+from storage import connect, dashboard_data, latest_edits
 
 
 app = FastAPI()
@@ -64,3 +64,12 @@ def lag():
     finally:
         if client is not None:
             client.close()
+
+
+@app.get("/api/edits")
+def edits(title: str = ""):
+    try:
+        with connect() as connection:
+            return latest_edits(connection, title)
+    except psycopg.Error as error:
+        raise HTTPException(status_code=503, detail="Database not ready") from error

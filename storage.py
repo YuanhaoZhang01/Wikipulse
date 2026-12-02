@@ -75,6 +75,17 @@ class EventStore:
         return row is not None
 
 
+def latest_edits(connection, title=""):
+    return connection.execute(
+        """
+        SELECT event_id, wiki, title, is_bot, event_timestamp, bytes_changed,
+            suspicious, detection_method, reason, payload->>'replay_run' AS replay_run
+        FROM edits WHERE title ILIKE %s ORDER BY ingested_at DESC LIMIT 20
+        """,
+        (f"%{title}%",),
+    ).fetchall()
+
+
 def dashboard_data(connection):
     totals = connection.execute(
         """
@@ -100,9 +111,7 @@ def dashboard_data(connection):
         GROUP BY wiki ORDER BY edits DESC LIMIT 10
         """
     ).fetchall()
-    latest = connection.execute(
-        "SELECT event_id, wiki, title, is_bot, event_timestamp, bytes_changed, suspicious, detection_method, reason, payload->>'replay_run' AS replay_run FROM edits ORDER BY ingested_at DESC LIMIT 20"
-    ).fetchall()
+    latest = latest_edits(connection)
     suspicious = connection.execute(
         """
         SELECT event_id, wiki, title, bytes_changed, reason, detection_method FROM edits

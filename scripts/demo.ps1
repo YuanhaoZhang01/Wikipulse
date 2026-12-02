@@ -51,7 +51,7 @@ spec:
         - name: replay
           image: wikipulse:local
           imagePullPolicy: IfNotPresent
-          command: [python, replay.py, /data/edits.jsonl, --speed, "20", --repeat, "3"]
+          command: [python, replay.py, /data/edits.jsonl, --speed, "20", --repeat, "3", --limit, "1000"]
           envFrom:
             - configMapRef:
                 name: wikipulse-config
@@ -74,6 +74,13 @@ spec:
             Start-Sleep -Seconds 1
         } while ((Get-Date) -lt $deadline)
         if (-not $pod) { throw "Replay Job did not create a Pod within 120 seconds." }
+        do {
+            $phase = & kubectl get pods -n kafka -l "job-name=$job" -o "jsonpath={.items[0].status.phase}"
+            if ($LASTEXITCODE -ne 0) { throw "Could not inspect replay Pod state" }
+            if ($phase -in @("Running", "Succeeded", "Failed")) { break }
+            Start-Sleep -Seconds 1
+        } while ((Get-Date) -lt $deadline)
+        if ($phase -notin @("Running", "Succeeded", "Failed")) { throw "Replay container did not start within 120 seconds." }
         Invoke-Checked kubectl @("logs", "-f", "job/$job", "-n", "kafka", "--pod-running-timeout=120s")
         Invoke-Checked kubectl @("wait", "-n", "kafka", "--for=condition=Complete", "job/$job", "--timeout=600s")
     }

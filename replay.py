@@ -10,7 +10,7 @@ from confluent_kafka import Producer
 from events import replay_event, validate_event
 
 
-def load_recording(path):
+def load_recording(path, limit=0):
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     events = []
     for index, line in enumerate(lines):
@@ -22,7 +22,15 @@ def load_recording(path):
             if index == len(lines) - 1 and not line.endswith("\n"):
                 break
             raise
-    return events
+    return events[-limit:] if limit else events
+
+
+def replay_schedule(events, speed):
+    previous = events[0]["timestamp"]
+    for event in events:
+        timestamp = event["timestamp"]
+        yield max(0, timestamp - previous) / speed, event
+        previous = max(previous, timestamp)
 
 
 def main():
@@ -30,13 +38,16 @@ def main():
     parser.add_argument("file", type=Path)
     parser.add_argument("--speed", type=float, default=20)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--limit", type=int, default=0)
     args = parser.parse_args()
     if args.speed <= 0 or args.repeat < 1:
         parser.error("--speed and --repeat must be positive")
+    if args.limit < 0:
+        parser.error("--limit must be zero (all records) or positive")
     bootstrap = os.environ.get("KAFKA_BOOTSTRAP_SERVERS")
     if not bootstrap:
         parser.error("Set KAFKA_BOOTSTRAP_SERVERS")
-    events = load_recording(args.file)
+    events = load_recording(args.file, args.limit)
     if not events:
         parser.error("The recording contains no events")
     producer = Producer({
@@ -60,11 +71,8 @@ def main():
     try:
         index = 0
         for cycle in range(args.repeat):
-            previous = events[0]["timestamp"]
-            for event in events:
-                delay = max(0, event["timestamp"] - previous) / args.speed
+            for delay, event in replay_schedule(events, args.speed):
                 time.sleep(delay)
-                previous = event["timestamp"]
                 payload = replay_event(event, run_id, index)
                 while True:
                     try:
