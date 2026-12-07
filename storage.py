@@ -79,7 +79,9 @@ def latest_edits(connection, title=""):
     return connection.execute(
         """
         SELECT event_id, wiki, title, is_bot, event_timestamp, bytes_changed,
-            suspicious, detection_method, reason, payload->>'replay_run' AS replay_run
+            suspicious, detection_method, reason, payload->>'replay_run' AS replay_run,
+            payload->>'user' AS editor, payload->>'revision_id' AS revision_id,
+            payload->>'server_name' AS server_name
         FROM edits WHERE title ILIKE %s ORDER BY ingested_at DESC LIMIT 20
         """,
         (f"%{title}%",),

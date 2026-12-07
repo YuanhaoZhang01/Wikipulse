@@ -40,13 +40,34 @@ input{font:inherit;background:#17231b;border:1px solid #516859;color:#ecf3ee;bor
 <section><h2>Activity by Wikipedia site</h2><table><thead><tr><th>Wiki</th><th class="num">Edits / 5 minutes</th></tr></thead><tbody id="languages"></tbody></table></section>
 </div>
 <section class="feed"><h2>Edits to review <span class="muted">/ 5 minutes</span></h2><p>Isolation Forest learns from recent edit sizes. Large-deletion rules apply during warmup. Flags indicate unusual activity and require human review.</p><table><thead><tr><th>Page</th><th>Change</th><th>Reason</th><th>Detector</th></tr></thead><tbody id="suspicious"></tbody></table></section>
-<section class="feed" style="margin-top:32px"><div class="feed-heading"><h2>Latest processed edits</h2><input id="title-filter" aria-label="Filter edits by page title" placeholder="Find a page, e.g. Wikipedia:Sandbox"></div><div class="scroll"><table><thead><tr><th>Page</th><th>Wiki</th><th>Editor</th><th>Change</th><th>Event ID</th></tr></thead><tbody id="edits"></tbody></table></div></section>
+<section class="feed" style="margin-top:32px"><div class="feed-heading"><h2>Latest processed edits</h2><input id="title-filter" aria-label="Filter edits by page title" placeholder="Find a page, e.g. Wikipedia:Sandbox"></div><div class="scroll"><table><thead><tr><th>Page</th><th>Wiki</th><th>Editor</th><th>Time (local)</th><th>Change</th><th>Revision</th><th>Event ID</th></tr></thead><tbody id="edits"></tbody></table></div></section>
 <footer>Replay events have fresh IDs and timestamps and are marked “Replay”. Worker count reflects recent database writes. Observe actual replica counts with kubectl.</footer>
 </main>
 <script>
 const byId=id=>document.getElementById(id);
 const number=value=>Number(value).toLocaleString();
 function cell(value,className=""){const td=document.createElement("td");td.textContent=value;td.className=className;return td}
+function editCells(row) {
+    const revision = cell(row.revision_id || "—");
+    if (/^[a-z0-9-]+\.wikipedia\.org$/.test(row.server_name || "") && /^\d+$/.test(row.revision_id || "")) {
+        const link = document.createElement("a");
+        link.textContent = row.revision_id;
+        link.href = "https://" + row.server_name + "/w/index.php?diff=" + row.revision_id;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        revision.replaceChildren(link);
+    }
+    const editor = row.editor ? row.editor + (row.is_bot ? " (bot)" : "") : (row.is_bot ? "Bot" : "Unknown");
+    return [
+        cell(row.title + (row.replay_run ? " · Replay" : "")),
+        cell(row.wiki, "muted"),
+        cell(editor),
+        cell(new Date(row.event_timestamp * 1000).toLocaleString()),
+        cell(row.bytes_changed ?? "—"),
+        revision,
+        cell(row.event_id, "muted")
+    ];
+}
 function render(id,rows,builder,colspan){const body=byId(id);body.replaceChildren();for(const row of rows){const tr=document.createElement("tr");for(const td of builder(row))tr.append(td);body.append(tr)}if(!rows.length){const tr=document.createElement("tr"),td=cell("Waiting for events…","muted");td.colSpan=colspan;tr.append(td);body.append(tr)}}
 async function refresh(){
 try{
@@ -60,7 +81,7 @@ render("suspicious",data.suspicious,r=>[cell(r.title),cell(r.bytes_changed??"—
 let latest=data.latest;
 const filter=byId("title-filter").value.trim();
 if(filter){const filtered=await fetch("/api/edits?title="+encodeURIComponent(filter));if(!filtered.ok)throw new Error("Could not search edits");latest=await filtered.json()}
-render("edits",latest,r=>[cell(r.title+(r.replay_run?" · Replay":"")),cell(r.wiki,"muted"),cell(r.is_bot?"Bot":"Human"),cell(r.bytes_changed??"—"),cell(r.event_id,"muted")],5);
+render("edits",latest,editCells,7);
 byId("status").textContent="Updated "+new Date().toLocaleTimeString();byId("error").textContent="";
 }catch(error){byId("status").textContent="Reconnecting…";byId("error").textContent=error.message}
 setTimeout(refresh,3000)}

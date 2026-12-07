@@ -33,6 +33,9 @@ def normalize_event(raw):
         "old_length": old_length,
         "new_length": new_length,
         "bytes_changed": delta,
+        "user": raw.get("user"),
+        "revision_id": (raw.get("revision") or {}).get("new"),
+        "server_name": raw.get("server_name"),
     })
 
 

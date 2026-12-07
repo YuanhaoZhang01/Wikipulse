@@ -24,9 +24,24 @@ switch ($Action) {
     }
     "pause" {
         Invoke-Checked kubectl @("annotate", "scaledobject", "consumer", "-n", "kafka", "autoscaling.keda.sh/paused-replicas=0", "--overwrite")
+        Invoke-Checked kubectl @("wait", "scaledobject/consumer", "-n", "kafka", "--for=condition=Paused", "--timeout=60s")
+        Invoke-Checked kubectl @("scale", "deployment/consumer", "-n", "kafka", "--replicas=0")
+        $deadline = (Get-Date).AddSeconds(90)
+        do {
+            $podsJson = & kubectl get pods -n kafka -l app=consumer -o json
+            if ($LASTEXITCODE -ne 0) { throw "Could not inspect consumer pods" }
+            $pods = $podsJson | ConvertFrom-Json
+            if ($pods.items.Count -eq 0) { break }
+            Start-Sleep -Seconds 1
+        } while ((Get-Date) -lt $deadline)
+        if ($pods.items.Count -ne 0) { throw "Consumers have not stopped after 90 seconds." }
+        Write-Host "Consumers stopped. Kafka can now accumulate incoming edits."
     }
     "resume" {
         Invoke-Checked kubectl @("annotate", "scaledobject", "consumer", "-n", "kafka", "autoscaling.keda.sh/paused-replicas-")
+        Invoke-Checked kubectl @("scale", "deployment/consumer", "-n", "kafka", "--replicas=1")
+        Invoke-Checked kubectl @("rollout", "status", "deployment/consumer", "-n", "kafka", "--timeout=180s")
+        Write-Host "Consumers resumed. KEDA controls autoscaling again."
     }
     "crash" {
         Invoke-Checked kubectl @("delete", "pods", "-l", "app=consumer", "-n", "kafka", "--grace-period=0", "--force")

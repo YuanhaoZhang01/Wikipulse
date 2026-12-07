@@ -4,6 +4,22 @@ from events import normalize_event, replay_event, validate_event
 
 
 class EventTests(unittest.TestCase):
+    def test_normalization_preserves_revision_identity(self):
+        raw = {
+            "meta": {"id": "a"},
+            "wiki": "enwiki",
+            "title": "Wikipedia:Sandbox",
+            "timestamp": 123,
+            "bot": False,
+            "user": "Yuanhao1127",
+            "server_name": "en.wikipedia.org",
+            "revision": {"old": 10, "new": 11},
+        }
+        event = normalize_event(raw)
+        self.assertEqual(event["user"], "Yuanhao1127")
+        self.assertEqual(event["revision_id"], 11)
+        self.assertEqual(event["server_name"], "en.wikipedia.org")
+
     def test_normalization_keeps_old_fields_and_edit_sizes(self):
         raw = {
             "meta": {"id": "a"},
